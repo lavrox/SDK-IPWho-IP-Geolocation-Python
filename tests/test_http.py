@@ -3,13 +3,17 @@
 No API key and no network access are needed.
 """
 
+import json
 import threading
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
+import requests
 
-from ipwho import APIResponseError, InvalidIPError, IPWhoClient, RateLimitError
+from ipwho import APIResponseError, Browser, InvalidIPError, IPWhoClient, IpGeoResponse, RateLimitError
 
 KEY = "sk.test_secret_value"
 
@@ -47,6 +51,7 @@ def stub():
     state.url = f"http://127.0.0.1:{server.server_address[1]}"
     yield state
     server.shutdown()
+    server.server_close()
 
 
 @pytest.fixture
@@ -96,6 +101,29 @@ def test_lookup_accepts_a_null_currency(stub, client):
     assert data.connection.asn_number == 13335
 
 
+@pytest.mark.parametrize("browser", ["unexpected", ["unexpected"], False], ids=["string", "list", "boolean"])
+def test_lookup_rejects_non_object_browser_data(stub, client, browser):
+    stub.reply(200, json.dumps({"success": True, "data": {"userAgent": {"browser": browser}}}))
+    with pytest.raises(APIResponseError, match=r"userAgent\.browser must be an object or null") as caught:
+        client.lookup("192.0.2.1")
+    assert KEY not in str(caught.value)
+    assert caught.value.__context__ is None
+
+
+def test_lookup_ignores_unknown_browser_properties_without_exposing_the_key(stub, client):
+    browser = {"name": "Offline browser", KEY: "ignored"}
+    stub.reply(200, json.dumps({"success": True, "data": {"userAgent": {"browser": browser}}}))
+    result = client.lookup("192.0.2.1").data.user_agent.browser
+    assert result == Browser(name="Offline browser")
+    assert KEY not in repr(result)
+
+
+@pytest.mark.parametrize("agent", [{}, {"browser": None}], ids=["omitted", "null"])
+def test_lookup_preserves_default_browser_for_optional_component(stub, client, agent):
+    stub.reply(200, json.dumps({"success": True, "data": {"userAgent": agent}}))
+    assert client.lookup("192.0.2.1").data.user_agent.browser == Browser()
+
+
 def test_bulk_returns_the_data_for_every_address(stub, client):
     stub.reply(200, fixture("bulk"))
     rows = client.bulk(["8.8.8.8", "1.1.1.1", "192.168.0.1", "9.9.9.9"]).data.response_array
@@ -117,6 +145,53 @@ def test_bulk_returns_the_data_for_every_address(stub, client):
     assert not rows[3].success
     assert rows[3].data.ip == "9.9.9.9"
     assert "quota" in rows[3].message
+
+
+def test_bulk_preserves_mixed_flat_and_nested_rows(stub, client):
+    ipv6, ipv4 = "2001:db8::1", "192.0.2.1"
+    nested = {"success": True, "data": {"ip": ipv6, "geoLocation": {"country": "US"}}}
+    stub.reply(200, json.dumps({"success": True, "data": {"responseArray": [
+        nested,
+        {"success": False, "ip": ipv4, "message": "No location"},
+        {"success": True, "ip": ipv6, "currency": None},
+        {"success": False, "data": None, "message": "Unavailable"},
+    ]}}))
+
+    rows = client.bulk([ipv6, ipv4, ipv6, ipv4]).data.response_array
+    assert [row.data.ip if row.data else None for row in rows] == [ipv6, ipv4, ipv6, None]
+    assert [row.success for row in rows] == [True, False, True, False]
+    assert rows[0].data.geo_location.country == "US"
+    assert rows[1].message == "No location"
+    assert rows[2].data.currency is None
+    assert rows[3].message == "Unavailable"
+
+
+@pytest.mark.parametrize("row", [
+    pytest.param({"success": True, "data": KEY}, id="string"),
+    pytest.param({"success": True, "data": []}, id="list"),
+    pytest.param({"success": False, "data": []}, id="failed-row-list"),
+    pytest.param({"success": True, "data": None}, id="null"),
+    pytest.param({"success": True}, id="omitted"),
+])
+def test_bulk_rejects_malformed_nested_row_data(stub, client, row):
+    stub.reply(200, json.dumps({"success": True, "data": {"responseArray": [row]}}))
+    with pytest.raises(APIResponseError, match="nested bulk row data must be an object") as caught:
+        client.bulk(["192.0.2.1"])
+    assert KEY not in str(caught.value)
+
+
+@pytest.mark.parametrize("payload", [
+    pytest.param({"success": True}, id="omitted-data"),
+    pytest.param({"success": True, "data": {"ip": KEY}}, id="omitted-array"),
+    pytest.param({"success": True, "data": {"responseArray": None}}, id="null-array"),
+])
+def test_bulk_requires_the_success_response_array(stub, client, payload):
+    stub.reply(200, json.dumps(payload))
+    with pytest.raises(APIResponseError, match=r"bulk data\.responseArray is required") as caught:
+        client.bulk(["192.0.2.1"])
+    assert KEY not in str(caught.value)
+    sdk_frames = traceback.TracebackException.from_exception(caught.value, capture_locals=True).stack[1:]
+    assert all(KEY not in repr(frame.locals) for frame in sdk_frames)
 
 
 def test_fields_and_format_are_the_only_query_parameters(stub, client):
@@ -147,7 +222,90 @@ def test_connection_failure_does_not_reveal_the_key():
     with pytest.raises(APIResponseError) as caught:
         unreachable.lookup("8.8.8.8")
     assert KEY not in str(caught.value)
-    assert KEY not in repr(caught.value.__cause__)
+    assert caught.value.__cause__ is None
+    assert caught.value.__context__ is None
+
+
+@pytest.mark.parametrize(
+    "status, body, error_type, detail",
+    [
+        (404, f"Not found for {KEY}", InvalidIPError, "Not found for [redacted]"),
+        (429, json.dumps({"message": f"Quota exceeded for {KEY}"}), RateLimitError, "Quota exceeded for [redacted]"),
+        (401, json.dumps({"error": f"Rejected {KEY}"}), APIResponseError, "HTTP 401: Rejected [redacted]"),
+        (200, json.dumps({"success": False, "message": f"Invalid {KEY}"}), APIResponseError, "Invalid [redacted]"),
+        (200, f"Invalid JSON mentioning {KEY}", APIResponseError, "Invalid JSON response"),
+    ],
+)
+def test_server_errors_expose_only_sanitized_diagnostics(stub, client, caplog, status, body, error_type, detail):
+    caplog.set_level("DEBUG", logger="urllib3")
+    stub.reply(status, body)
+    with pytest.raises(error_type) as caught:
+        client.lookup("8.8.8.8")
+    error = caught.value
+    assert str(error) == detail
+    assert error.__cause__ is None
+    assert error.__context__ is None
+    assert not hasattr(error, "request")
+    assert not hasattr(error, "response")
+    assert KEY not in "".join(traceback.format_exception(type(error), error, error.__traceback__))
+    assert KEY not in caplog.text
+
+
+def test_transport_error_drops_the_authenticated_request(client, stub, monkeypatch):
+    def fail(request, **kwargs):
+        assert request.headers["Authorization"] == f"Bearer {KEY}"
+        raise requests.ConnectionError(f"Connection stopped for {KEY}", request=request)
+
+    monkeypatch.setattr(client._session.get_adapter(stub.url), "send", fail)
+    with pytest.raises(APIResponseError) as caught:
+        client.lookup("8.8.8.8")
+    error = caught.value
+    assert str(error) == "Request failed: Connection stopped for [redacted]"
+    assert error.__cause__ is None
+    assert error.__context__ is None
+    assert not hasattr(error, "request")
+    assert not hasattr(error, "response")
+    assert KEY not in "".join(traceback.format_exception(type(error), error, error.__traceback__))
+
+
+def test_bulk_error_message_redacts_a_url_encoded_key(stub, monkeypatch):
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    key = "sk.review+placeholder"
+    client = IPWhoClient(key, base_url=stub.url)
+    stub.reply(200, json.dumps({"success": True, "data": {"responseArray": [
+        {"success": False, "ip": "192.0.2.1", "message": f"Rejected {quote(key, safe='')}"},
+    ]}}))
+    row = client.bulk(["192.0.2.1"]).data.response_array[0]
+    assert row.data.ip == "192.0.2.1"
+    assert row.message == "Rejected [redacted]"
+
+
+@pytest.mark.parametrize(
+    "status, payload, detail",
+    [
+        (200, [], "expected an object"),
+        (200, {"success": True, "data": None}, "data must be an object"),
+        (200, {"success": True, "data": {"responseArray": [None]}}, "bulk row must be an object"),
+        (200, {"success": True, "data": {"currency": []}}, "currency must be an object or null"),
+        (200, {"success": True, "data": {"responseArray": {}}}, "responseArray must be an array or null"),
+        (200, {"success": True, "message": {"detail": KEY}}, "message must be a string or null"),
+        (502, [], "HTTP 502"),
+    ],
+)
+def test_malformed_payloads_raise_sdk_errors(stub, client, status, payload, detail):
+    stub.reply(status, json.dumps(payload))
+    with pytest.raises(APIResponseError, match=detail) as caught:
+        client.lookup("8.8.8.8")
+    assert KEY not in str(caught.value)
+
+
+def test_unrelated_parser_errors_are_not_reclassified(client, monkeypatch):
+    def broken_parser(payload):
+        raise TypeError("parser programming error")
+
+    monkeypatch.setattr(IpGeoResponse, "from_dict", broken_parser)
+    with pytest.raises(TypeError, match="parser programming error"):
+        client.lookup("8.8.8.8")
 
 
 def test_key_with_surrounding_whitespace_is_trimmed(stub, monkeypatch):

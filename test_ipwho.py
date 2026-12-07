@@ -3,7 +3,7 @@
 import os
 import sys
 
-from ipwho import IPWhoClient, IPWhoError
+from ipwho import APIResponseError, IPWhoClient
 
 p = f = 0
 
@@ -45,16 +45,20 @@ def main():
     ok(me.data.ip not in (None, ""), f"me ip captured ({me.data.ip})")
 
     b = c.bulk(["8.8.8.8", "1.1.1.1"])
-    ra = b.data.response_array
+    ra = b.data.response_array if b.data else None
     ok(ra is not None and len(ra) == 2, f"bulk returns 2 (got {len(ra) if ra else 'None'})")
+    first = ra[0].data if ra and ra[0].success else None
+    ok(
+        first is not None and first.ip == "8.8.8.8"
+        and first.geo_location is not None and bool(first.geo_location.country),
+        "first bulk row includes a location",
+    )
 
     try:
         IPWhoClient("sk.invalid_test_key").lookup("8.8.8.8")
         ok(False, "bad key should raise")
-    except IPWhoError as e:
-        ok(True, f"bad key raised {type(e).__name__}")
-    except Exception as e:
-        ok(True, f"bad key raised {type(e).__name__}")
+    except APIResponseError as e:
+        ok(str(e).startswith("HTTP 401:"), "bad key rejected with HTTP 401")
 
     print(f"\nPYTHON RESULT: {p} passed, {f} failed")
     sys.exit(1 if f else 0)
