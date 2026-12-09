@@ -16,18 +16,18 @@ Open a free [Lavrox](https://lavrox.com) account to get an API key for [IPWho](h
 ## Installation
 
 ```bash
-pip install ipwho-ip-geolocation-api
+python -m pip install ipwho-ip-geolocation-api
 ```
 
-From source:
+For an editable install from a source checkout, run the following commands.
 
 ```bash
 git clone https://github.com/lavrox/SDK-IPWho-IP-Geolocation-Python.git
 cd SDK-IPWho-IP-Geolocation-Python
-pip install -e .
+python -m pip install -e .
 ```
 
-Requires Python 3.8+ and `requests`.
+Requires Python 3.8 or newer and `requests`. Compatibility is tested on Python 3.8 through 3.13.
 
 ## Quick Start
 
@@ -60,69 +60,72 @@ IpGeoResponse
     └── response_array: list     # bulk only
 ```
 
+The client sends your API key in the `Authorization: Bearer` header. Custom `base_url` endpoints must accept that header. The SDK redacts its key from error messages. Configure external HTTP tracing to redact authorization headers as well.
+
 ## Reading the full response (8.8.8.8)
 
-Values below match the live [IPWho](https://www.ipwho.org) API (Google DNS: United States, ASN 15169, timezone America/Chicago, dial code +1). Nested objects can be `None` for some IPs — always check.
+The example uses a recorded [IPWho](https://www.ipwho.org) response for Google DNS. Location values can change, and nested objects can be `None`.
 
 ```python
 resp = client.lookup("8.8.8.8")
-assert resp.success
+assert resp.success and resp.data is not None
 data = resp.data
 
 print(data.ip)  # "8.8.8.8"
 
 geo = data.geo_location
-print(geo.continent)         # e.g. "North America"
-print(geo.continent_code)    # "NA"
-print(geo.country)           # "United States"
-print(geo.country_code)      # "US"
-print(geo.capital)
-print(geo.region)
-print(geo.region_code)
-print(geo.city)
-print(geo.postal_code)
-print(geo.dial_code)         # "+1"
-print(geo.is_in_eu)          # False
-print(geo.latitude, geo.longitude)
-print(geo.accuracy_radius)   # e.g. 1000
+if geo:
+    print(geo.continent, geo.continent_code)  # "North America", "NA"
+    print(geo.country, geo.country_code)      # "United States", "US"
+    print(geo.capital, geo.region, geo.region_code, geo.city, geo.postal_code)
+    print(geo.dial_code, geo.is_in_eu)        # "+1", False
+    print(geo.latitude, geo.longitude, geo.accuracy_radius)
 
 tz = data.timezone
-print(tz.time_zone)          # "America/Chicago"
-print(tz.abbr, tz.offset, tz.is_dst, tz.utc, tz.current_time)
+if tz:
+    print(tz.time_zone)      # "America/Chicago"
+    print(tz.abbr, tz.offset, tz.is_dst, tz.utc, tz.current_time)
 
 flag = data.flag
-print(flag.flag_icon)        # "🇺🇸"
-print(flag.flag_unicode)     # "U+1F1FA U+1F1F8"
+if flag:
+    print(flag.flag_icon, flag.flag_unicode)  # "🇺🇸", "U+1F1FA U+1F1F8"
 
 cur = data.currency
-print(cur.code, cur.symbol, cur.name)
-print(cur.name_plural)       # "US dollars"
-print(cur.hex_unicode)
+if cur:                      # None for some addresses, such as 1.1.1.1
+    print(cur.code, cur.symbol, cur.name)
+    print(cur.name_plural)   # "US dollars"
 
 conn = data.connection
-print(conn.asn_number)       # 15169
-print(conn.asn_org)          # "Google LLC"
-print(conn.isp, conn.org, conn.domain)
-print(conn.connection_type)  # "Corporate"
+if conn:
+    print(conn.asn_number, conn.asn_org)  # 15169, "Google LLC"
+    print(conn.isp, conn.org, conn.domain, conn.connection_type)
 
 sec = data.security
-print(sec.is_vpn, sec.is_tor, sec.is_threat)  # threat: "low" | "medium" | "high"
+if sec:
+    print(sec.is_vpn, sec.is_tor, sec.is_threat)
 
 if data.user_agent:
-    print(data.user_agent.browser.name, data.user_agent.os.name)
-    print(data.user_agent.device.type, data.user_agent.cpu.architecture)
+    if data.user_agent.browser:
+        print(data.user_agent.browser.name)
 
 me = client.me()
-print(me.data.ip)  # the caller's public IP
+if me.data:
+    print(me.data.ip)  # the caller's public IP
 
 bulk = client.bulk(["8.8.8.8", "1.1.1.1"])
-for item in bulk.data.response_array or []:
-    print(item.data.ip, item.data.geo_location.country)
+if bulk.data:
+    for row in bulk.data.response_array or []:
+        ip = row.data.ip if row.data else None
+        if row.success:
+            location = row.data.geo_location if row.data else None
+            print(ip, location.country if location else None)
+        else:
+            print(ip, row.message)
 ```
 
 ### Example JSON (mapped fields)
 
-What `lookup("8.8.8.8")` looks like after the SDK maps the wire payload:
+What `lookup("8.8.8.8")` looks like with the SDK's field names. Shortened. Values such as the time change between requests.
 
 ```json
 {
@@ -135,8 +138,8 @@ What `lookup("8.8.8.8")` looks like after the SDK maps the wire payload:
       "country": "United States",
       "country_code": "US",
       "capital": "Washington",
-      "region": "California",
-      "region_code": "CA",
+      "region": null,
+      "region_code": null,
       "city": null,
       "postal_code": null,
       "dial_code": "+1",
@@ -147,11 +150,11 @@ What `lookup("8.8.8.8")` looks like after the SDK maps the wire payload:
     },
     "timezone": {
       "time_zone": "America/Chicago",
-      "abbr": "CDT",
-      "offset": -18000,
-      "is_dst": true,
-      "utc": "UTC-05:00",
-      "current_time": "2026-08-07T12:00:00-05:00"
+      "abbr": "CST",
+      "offset": -21600,
+      "is_dst": false,
+      "utc": "-06:00",
+      "current_time": "2026-11-26T08:10:50-06:00"
     },
     "flag": {
       "flag_icon": "🇺🇸",
@@ -161,54 +164,50 @@ What `lookup("8.8.8.8")` looks like after the SDK maps the wire payload:
       "code": "USD",
       "symbol": "$",
       "name": "US Dollar",
-      "name_plural": "US dollars",
-      "hex_unicode": "0024"
+      "name_plural": "US dollars"
     },
     "connection": {
       "asn_number": 15169,
       "asn_org": "Google LLC",
-      "isp": "Google LLC",
-      "org": "Google LLC",
-      "domain": "google.com",
+      "isp": "Google",
+      "org": "Google",
+      "domain": null,
       "connection_type": "Corporate"
     },
     "security": {
       "is_vpn": false,
       "is_tor": false,
       "is_threat": "low"
-    },
-    "user_agent": null
+    }
   }
 }
 ```
 
-City/region on anycast DNS IPs may be empty; country, ASN, timezone, flag, and currency are populated. Exact coordinates vary.
+Fields can be `None`. For example, `currency` and the country fields are `None` for `1.1.1.1`.
 
 ## Migrating from v1
 
 | v1 | v2 |
 |----|----|
-| `get_ip(ip)` / `get_location(ip)` | `lookup(ip)` then `resp.data.geo_location` |
-| `get_me()` / `get_location()` | `me()` |
-| `get_timezone(ip)` | `lookup(ip).data.timezone` |
-| `get_connection(ip)` | `lookup(ip).data.connection` |
-| `get_security(ip)` | `lookup(ip).data.security` |
-| *(missing)* | `bulk(ips)` |
-
-Client class is `IPWhoClient` (was `IPWho`). Calls are **synchronous**.
+| `from src import IPWho` | `from ipwho import IPWhoClient` |
+| `get_location(ip)` | `lookup(ip).data.geo_location` |
+| `get_ip(ip)` | `lookup(ip).data` |
+| `get_me()` | `me()` |
+| `get_timezone(ip)` / `get_connection(ip)` / `get_security(ip)` | `lookup(ip)`, then `resp.data.timezone` / `.connection` / `.security` |
+| methods were `async` | methods are synchronous (no `await`) |
 
 ## API Reference
 
 ### `IPWhoClient(api_key, base_url=None, timeout=30.0)`
 
-- **api_key**: [IPWho](https://www.ipwho.org) API key (sent as query `apiKey`). Required.
+- **api_key**: [IPWho](https://www.ipwho.org) API key, sent as `Authorization: Bearer`. Required.
 - **base_url**: default `https://api.ipwho.org`.
 - **timeout**: seconds (default `30`).
-- **Raises**: `ValueError` if the key is empty.
+- **Raises** `ValueError` for a blank key, a non-string key, or a key containing unsupported characters.
 
 ### `lookup(ip, format="json", fields=None) -> IpGeoResponse`
 
-`GET /ip/{ip}`. `format`: `json` (typed), `xml`, or `csv`. `fields`: optional comma-separated objects, e.g. `"geoLocation,timezone"`.
+`GET /ip/{ip}`. JSON is parsed into the response models. For `format="xml"` or `format="csv"`, the raw response text is available in `resp.data.ip`. `fields` accepts a comma-separated list of objects such as `"geoLocation,timezone"`.
 
 ### `me(format="json", fields=None) -> IpGeoResponse`
 
@@ -216,13 +215,13 @@ Client class is `IPWhoClient` (was `IPWho`). Calls are **synchronous**.
 
 ### `bulk(ips) -> IpGeoResponse`
 
-`GET /bulk/{ip1,ip2,...}`. `ips` must be non-empty. Per-IP rows: `resp.data.response_array` (list of `IpGeoResponse`).
+`GET /bulk/{ip1,ip2,...}`. `ips` must be non-empty. `resp.data.response_array` holds one `IpGeoResponse` per address. Check each row's `success`. A failed row can provide a `message` and may include the IP in `data.ip`.
 
 ### Errors
 
 - `InvalidIPError` — HTTP 404
 - `RateLimitError` — HTTP 429
-- `APIResponseError` — other HTTP / `success: false`
+- `APIResponseError` — other HTTP errors, transport failures, malformed responses, or `success: false`
 - `IPWhoError` — base class
 
 ## Type Definitions
@@ -314,7 +313,7 @@ The live JSON mixes camelCase and snake_case (`postal_Code`, `flag_Icon`, `isVpn
 ## Troubleshooting
 
 - **API key is required**: create a key at [ipwho.org](https://www.ipwho.org).
-- **HTTP 403**: blank User-Agent is rejected. This SDK sends `ipwho-python-sdk/2.0.0`.
+- **HTTP 403** can indicate a restriction on the key or plan, or a `User-Agent` block. The SDK sends `ipwho-python-sdk/2.0.1`.
 - **HTTP 401 / invalid key**: `APIResponseError`.
 - **HTTP 429**: `RateLimitError` — back off and retry.
 - **HTTP 404**: `InvalidIPError`.
@@ -323,18 +322,19 @@ The live JSON mixes camelCase and snake_case (`postal_Code`, `flag_Icon`, `isVpn
 ## Testing
 
 ```bash
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+These tests need no API key: they run against a local stand-in server. For a live check, which uses lookups from your quota:
+
+```bash
 IPWHO_API_KEY=your_key python3 test_ipwho.py
 ```
 
-The live check is `test_ipwho.py`.
-
 ## Changelog
 
-### v2.0.0
-
-- `lookup` / `me` / `bulk` matching [api.ipwho.org](https://api.ipwho.org)
-- Full `IpGeoResponse` (geo, timezone, flag, currency, connection, security, user-agent)
-- Breaking change from v1 `IPWho.get_location` / `get_ip`
+See [CHANGELOG.md](CHANGELOG.md) for the 2.0.1 changes and release history.
 
 ## License
 

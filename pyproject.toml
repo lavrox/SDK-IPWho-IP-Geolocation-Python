@@ -4,12 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ipwho-ip-geolocation-api"
-version = "2.0.0"
+version = "2.0.1"
 description = "Official Python SDK for the IPWho IP geolocation API (lookup, me, bulk) — geoip, IP location, ASN/ISP, timezone, VPN detection."
 readme = "README.md"
 requires-python = ">=3.8"
-license = "MIT"
-license-files = ["LICENSE"]
+# Python 3.8's setuptools supports the table form and discovers LICENSE.
+license = {text = "MIT"}
 authors = [
     {name = "IPWho SDK Contributors", email = "info@ipwho.org"}
 ]
@@ -49,6 +49,7 @@ classifiers = [
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 

@@ -1,8 +1,8 @@
 """
-IPWho Python SDK v2.0.0
+IPWho Python SDK v2.0.1
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-Enterprise-grade client for the IPWho IP Geolocation API.
+Client for the IPWho IP Geolocation API.
 
 Endpoints:
     - lookup(ip)     — geolocation for a specific IPv4/IPv6 address
@@ -15,12 +15,13 @@ API docs: https://api.ipwho.org
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, fields
 from typing import Any, Dict, List, Optional, Union
+from urllib.parse import quote, quote_plus
 
 import requests
 
-__version__ = "2.0.0"
+__version__ = "2.0.1"
 __all__ = [
     "IPWhoClient",
     "IpGeoResponse",
@@ -261,12 +262,31 @@ class UserAgent:
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> "UserAgent":
         return cls(
-            browser=Browser(**(d.get("browser") or {})),
-            engine=Engine(**(d.get("engine") or {})),
-            os=OS(**(d.get("os") or {})),
-            device=Device(**(d.get("device") or {})),
-            cpu=CPU(**(d.get("cpu") or {})),
+            browser=_user_agent_part(Browser, d, "browser"),
+            engine=_user_agent_part(Engine, d, "engine"),
+            os=_user_agent_part(OS, d, "os"),
+            device=_user_agent_part(Device, d, "device"),
+            cpu=_user_agent_part(CPU, d, "cpu"),
         )
+
+
+def _user_agent_part(model: Any, d: Dict[str, Any], key: str) -> Any:
+    value = d.get(key)
+    if value is None:
+        return model()
+    if not isinstance(value, dict):
+        raise APIResponseError(f"Invalid JSON response: userAgent.{key} must be an object or null")
+    return model(**{field.name: value[field.name] for field in fields(model) if field.name in value})
+
+
+def _block(model: Any, d: Dict[str, Any], key: str) -> Any:
+    """Parse one nested object, or ``None`` if it is missing or ``null``."""
+    value = d.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise APIResponseError(f"Invalid JSON response: {key} must be an object or null")
+    return model.from_dict(value)
 
 
 @dataclass
@@ -285,20 +305,19 @@ class GeoData:
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> "GeoData":
+        rows = d.get("responseArray")
+        if rows is not None and not isinstance(rows, list):
+            raise APIResponseError("Invalid JSON response: responseArray must be an array or null")
         return cls(
             ip=d.get("ip", ""),
-            geo_location=GeoLocation.from_dict(d["geoLocation"]) if "geoLocation" in d else None,
-            timezone=Timezone.from_dict(d["timezone"]) if "timezone" in d else None,
-            flag=Flag.from_dict(d["flag"]) if "flag" in d else None,
-            currency=Currency.from_dict(d["currency"]) if "currency" in d else None,
-            connection=Connection.from_dict(d["connection"]) if "connection" in d else None,
-            security=Security.from_dict(d["security"]) if "security" in d else None,
-            user_agent=UserAgent.from_dict(d["userAgent"]) if "userAgent" in d else None,
-            response_array=(
-                [IpGeoResponse.from_dict(item) for item in d["responseArray"]]
-                if isinstance(d.get("responseArray"), list)
-                else None
-            ),
+            geo_location=_block(GeoLocation, d, "geoLocation"),
+            timezone=_block(Timezone, d, "timezone"),
+            flag=_block(Flag, d, "flag"),
+            currency=_block(Currency, d, "currency"),
+            connection=_block(Connection, d, "connection"),
+            security=_block(Security, d, "security"),
+            user_agent=_block(UserAgent, d, "userAgent"),
+            response_array=[IpGeoResponse._from_bulk_row(row) for row in rows] if rows is not None else None,
         )
 
 
@@ -330,6 +349,23 @@ class IpGeoResponse:
             message=d.get("message"),
         )
 
+    @classmethod
+    def _from_bulk_row(cls, row: Dict[str, Any]) -> "IpGeoResponse":
+        """Parse current flat rows and legacy GeoData wrappers."""
+        if not isinstance(row, dict):
+            raise APIResponseError("Invalid JSON response: each bulk row must be an object")
+        # Current rows put the IP beside success. Legacy failures may omit data.
+        if "data" in row or "ip" not in row:
+            data = row.get("data")
+            if not isinstance(data, dict) and (data is not None or row.get("success")):
+                raise APIResponseError("Invalid JSON response: nested bulk row data must be an object")
+            return cls.from_dict(row)
+        return cls(
+            success=row.get("success", False),
+            data=GeoData.from_dict(row),
+            message=row.get("message"),
+        )
+
 
 # ═══════════════════════════════════════════════════════════════════════
 # Client
@@ -343,7 +379,8 @@ class IPWhoClient:
 
         client = IPWhoClient(api_key="sk.xxxx")
         resp = client.lookup("8.8.8.8")
-        print(resp.data.city)
+        if resp.data and resp.data.geo_location:
+            print(resp.data.geo_location.city)
 
     Args:
         api_key: Your IPWho API key (required).
@@ -359,12 +396,20 @@ class IPWhoClient:
         base_url: Optional[str] = None,
         timeout: float = 30.0,
     ) -> None:
+        api_key = api_key.strip() if isinstance(api_key, str) else ""
         if not api_key:
             raise ValueError("api_key is required")
+        # The key is sent in a header. Reject it here, without repeating it,
+        # rather than let the HTTP library quote it in an error message.
+        if any(not " " <= char <= "~" for char in api_key):
+            raise ValueError("api_key contains characters that are not allowed")
         self._api_key = api_key
         self._base_url = (base_url or self.DEFAULT_BASE_URL).rstrip("/")
         self._timeout = timeout
         self._session = requests.Session()
+        # Set as ``auth`` rather than a plain header, so that a ~/.netrc entry
+        # can't replace the Authorization header.
+        self._session.auth = _BearerAuth(api_key)
         self._session.headers.update(
             {
                 "Accept": "application/json",
@@ -384,16 +429,15 @@ class IPWhoClient:
 
         Args:
             ip: The IP address.
-            format: ``json``, ``xml``, or ``csv``.  Only ``json`` returns a
-                typed ``IpGeoResponse``; other formats return a dict with
-                raw string data.
+            format: ``json``, ``xml``, or ``csv``. For XML and CSV,
+                ``IpGeoResponse.data.ip`` holds the raw response text.
             fields: Comma-separated list of specific fields/objects to
                 include (e.g. ``"geoLocation,timezone"``).
 
         Returns:
             IpGeoResponse
         """
-        params = _build_params(self._api_key, format, fields)
+        params = _build_params(format, fields)
         return self._get(f"/ip/{ip}", params, format)
 
     def me(
@@ -410,7 +454,7 @@ class IPWhoClient:
         Returns:
             IpGeoResponse
         """
-        params = _build_params(self._api_key, format, fields)
+        params = _build_params(format, fields)
         return self._get("/me", params, format)
 
     def bulk(self, ips: List[str]) -> IpGeoResponse:
@@ -420,25 +464,37 @@ class IPWhoClient:
             ips: List of IPv4 or IPv6 addresses.
 
         Returns:
-            IpGeoResponse whose ``data`` contains a ``responseArray``
-            list of per-IP ``GeoData`` objects.
+            IpGeoResponse whose ``data.response_array`` holds one
+            ``IpGeoResponse`` per address. Check each row's ``success``. A
+            failed row has a ``message`` and may carry its IP in ``data.ip``.
         """
         if not ips:
             raise ValueError("ips must not be empty")
         bulk_param = ",".join(ips)
-        params = {"apiKey": self._api_key}
-        return self._get(f"/bulk/{bulk_param}", params, "json")
+        return self._get(f"/bulk/{bulk_param}", {}, "json")
 
     # ── internal ────────────────────────────────────────────────────
 
     def _get(
         self, path: str, params: Dict[str, str], format: str
     ) -> IpGeoResponse:
-        url = f"{self._base_url}{path}"
         try:
-            resp = self._session.get(url, params=params, timeout=self._timeout)
+            return self._request(path, params, format)
+        except requests.exceptions.JSONDecodeError:
+            error = APIResponseError("Invalid JSON response")
         except requests.RequestException as exc:
-            raise APIResponseError(f"Request failed: {exc}") from exc
+            error = APIResponseError(self._redact(f"Request failed: {exc}"))
+        except IPWhoError as exc:
+            error = type(exc)(self._redact(str(exc)))
+        # Raise outside the handlers so the error retains neither a raw
+        # response traceback nor a Requests exception with an authenticated request.
+        raise error
+
+    def _request(
+        self, path: str, params: Dict[str, str], format: str
+    ) -> IpGeoResponse:
+        url = f"{self._base_url}{path}"
+        resp = self._session.get(url, params=params, timeout=self._timeout)
 
         # Rate limit
         if resp.status_code == 429:
@@ -459,27 +515,44 @@ class IPWhoClient:
         if format != "json":
             return IpGeoResponse(
                 success=True,
-                data=GeoData(ip=resp.text if format == "csv" else resp.text),
+                data=GeoData(ip=resp.text),
             )
 
         # JSON success path
-        try:
-            payload = resp.json()
-        except json.JSONDecodeError as exc:
-            raise APIResponseError("Invalid JSON response") from exc
+        payload = resp.json()
+        if not isinstance(payload, dict):
+            raise APIResponseError("Invalid JSON response: expected an object")
 
         # Even 200s can carry a logical error
         if not payload.get("success", True):
             raise APIResponseError(
-                payload.get("message", "API returned success=false")
+                _error_detail(payload) or "API returned success=false"
             )
+        data = payload.get("data")
+        if "data" in payload and not isinstance(data, dict):
+            raise APIResponseError("Invalid JSON response: data must be an object")
+        if path.startswith("/bulk/") and (data is None or data.get("responseArray") is None):
+            raise APIResponseError("Invalid JSON response: bulk data.responseArray is required")
 
-        # Bulk response: normalise the array
-        if "data" in payload and "responseArray" in payload.get("data", {}):
-            wrapper = IpGeoResponse.from_dict(payload)
-            return wrapper
+        response = IpGeoResponse.from_dict(payload)
+        self._redact_messages(response)
+        return response
 
-        return IpGeoResponse.from_dict(payload)
+    def _redact_messages(self, response: IpGeoResponse) -> None:
+        if response.message is not None:
+            if not isinstance(response.message, str):
+                raise APIResponseError("Invalid JSON response: message must be a string or null")
+            response.message = self._redact(response.message)
+        rows = response.data.response_array if response.data else None
+        for row in rows or []:
+            self._redact_messages(row)
+
+    def _redact(self, message: str) -> str:
+        key = self._api_key
+        spellings = {key, quote(key, safe=""), quote_plus(key), json.dumps(key)[1:-1]}
+        for spelling in sorted(spellings, key=len, reverse=True):
+            message = message.replace(spelling, "[redacted]")
+        return message
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -487,10 +560,19 @@ class IPWhoClient:
 # ═══════════════════════════════════════════════════════════════════════
 
 
-def _build_params(
-    api_key: str, format: str, fields: Optional[str]
-) -> Dict[str, str]:
-    params: Dict[str, str] = {"apiKey": api_key}
+class _BearerAuth(requests.auth.AuthBase):
+    """Send the API key in the Authorization header, not in the URL."""
+
+    def __init__(self, api_key: str) -> None:
+        self._api_key = api_key
+
+    def __call__(self, request: requests.PreparedRequest) -> requests.PreparedRequest:
+        request.headers["Authorization"] = f"Bearer {self._api_key}"
+        return request
+
+
+def _build_params(format: str, fields: Optional[str]) -> Dict[str, str]:
+    params: Dict[str, str] = {}
     if format != "json":
         params["format"] = format
     if fields:
@@ -502,9 +584,20 @@ def _error_message(resp: requests.Response) -> str:
     """Best-effort extraction of an API error message."""
     try:
         body = resp.json()
-        return body.get("message", resp.text)
-    except json.JSONDecodeError:
-        return resp.text or f"HTTP {resp.status_code}"
+    except requests.exceptions.JSONDecodeError:
+        body = resp.text
+    detail = _error_detail(body) if isinstance(body, dict) else body
+    if isinstance(detail, str) and detail.strip():
+        return detail
+    return resp.reason or f"HTTP {resp.status_code}"
+
+
+def _error_detail(body: Dict[str, Any]) -> Optional[str]:
+    for field in ("message", "error"):
+        detail = body.get(field)
+        if isinstance(detail, str) and detail.strip():
+            return detail
+    return None
 
 
 # ═══════════════════════════════════════════════════════════════════════
