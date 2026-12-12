@@ -2,7 +2,7 @@
 
 [![PyPI version](https://img.shields.io/pypi/v/ipwho-ip-geolocation-api?style=flat-square)](https://pypi.org/project/ipwho-ip-geolocation-api/) [![Python version](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/downloads/) [![license](https://img.shields.io/badge/license-MIT-green.svg)](https://github.com/lavrox/SDK-IPWho-IP-Geolocation-Python/blob/main/LICENSE)
 
-Official Python SDK for the [IPWho](https://www.ipwho.org) **IP geolocation API** — geoip lookup, IP location, IP to country / latitude / longitude, ASN/ISP, timezone, currency, flag, and proxy/VPN detection with typed responses. Works as an IP lookup / ip-geolocation client for IPv4 and IPv6 (`lookup`, `me`, `bulk`).
+Official Python SDK for the [IPWho](https://www.ipwho.org) **IP geolocation API** — geoip lookup, IP location, IP to country / latitude / longitude, ASN/ISP, timezone, currency, flag, and basic VPN, Tor and threat-level signals with typed responses. Works as an IP lookup / ip-geolocation client for IPv4 and IPv6 (`lookup`, `me`, `bulk`).
 
 - Product: [ipwho.org](https://www.ipwho.org)
 - API docs: [ipwho.org/docs](https://www.ipwho.org/docs)
