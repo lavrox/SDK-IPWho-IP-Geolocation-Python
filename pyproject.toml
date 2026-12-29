@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ipwho-ip-geolocation-api"
 version = "2.0.1"
-description = "Official Python SDK for the IPWho IP geolocation API (lookup, me, bulk) — geoip, IP location, ASN/ISP, timezone, VPN detection."
+description = "Official Python SDK for the IPWho API: IP geolocation with ASN, timezone and currency data, plus bulk lookup."
 readme = "README.md"
 requires-python = ">=3.8"
 # Python 3.8's setuptools supports the table form and discovers LICENSE.
@@ -34,7 +34,6 @@ keywords = [
     "isp",
     "vpn-detection",
     "tor-detection",
-    "proxy-detection",
     "timezone",
     "python",
     "sdk",
